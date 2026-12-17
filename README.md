@@ -1,11 +1,14 @@
-# Beijing Metro Travel Time Visualization
-An interactive visualization of travel times from each Beijing subway stations to other stations.
+# 北京地铁等时线 · Beijing Metro Isochrone
 
-Here's a screenshot(永泰庄 as the starting station):
+基于 React + TypeScript + Tailwind CSS + HiDPI Canvas 全面重构的交互式北京地铁空间可达性与通勤分析工具。
 
-![](screenshot.jpg)
+## 核心功能
 
-You can try it at [https://jon.observer/BeijingMetroTravelTimeVisualization/](https://jon.observer/BeijingMetroTravelTimeVisualization/)
+- **矢量双视图地铁底图**：支持「标准拓扑图」与「真实地理比例」双投影切换，完整渲染 28 条北京轨道交通线路与 425 座站点，支持滚轮缩放、拖拽漫游、智能防重叠标注与高清 PNG 导出。
+- **实时等时线与时间轴回放**：采用平滑空间标量场与 Marching Squares 等值线算法，支持 0–120 分钟连续拖动、动画播放/倍速切换与分段可达性统计直方图。
+- **最短路线与票价规划**：内置实时 Dijkstra 最短路引擎，展示逐段换乘步行距离、台阶数、出站换乘提示以及严格遵循北京地铁票价规则（大路网、有轨电车、首都/大兴机场线）的估算票价。
+- **实时速度模型校准 & 明暗双主题**：支持切换平峰/高峰/快节奏预设或自定义旅行速度、停站时间与换乘权重，并支持浅色纸面 / 深色夜间双主题。
 
-Note that the data I used here is from [Beijing-Subway-Tools](https://github.com/Mick235711/Beijing-Subway-Tools) under [MIT](https://github.com/Mick235711/Beijing-Subway-Tools/blob/main/LICENSE) license.
-Data will be automatically updated by Github Actions once there're any modification of [Beijing-Subway-Tools](https://github.com/Mick235711/Beijing-Subway-Tools).
+## 数据来源
+
+路网里程、换乘步行数据与计价规则源自 [Beijing-Subway-Tools](https://github.com/Mick235711/Beijing-Subway-Tools)（MIT 许可证）。运行 `npm run build:data` 可从 `data/beijing/` 重新编译前端数据包。

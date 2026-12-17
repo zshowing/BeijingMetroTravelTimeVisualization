@@ -1,0 +1,5 @@
+{
+  "name": "北京地铁等时线",
+  "description": "交互式北京地铁等时线地图、实时可达性分析与最短路线票价规划工具。",
+  "requestFramePermissions": []
+}
