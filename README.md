@@ -1,7 +1,7 @@
 # 北京地铁等时线 · Beijing Metro Isochrone
 
-基于 React + TypeScript + Tailwind CSS + HiDPI Canvas 全面重构的交互式北京地铁空间可达性与通勤分析工具。
-Vibe Coding by Gemini Neon.
+An interactive visualization of travel times from each Beijing subway stations to other stations.
+Vibe Coding by Gemini Neon using React + TypeScript + Tailwind CSS.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://img.jon.observer/archive/beijingmetrovisualization-dark-resized.gif">
@@ -10,6 +10,7 @@ Vibe Coding by Gemini Neon.
 </picture>
 
 ## 核心功能
+点选任意一站，实时计算出从该站出发，10分钟、20分钟、30分钟……所能到达的范围。
 
 - **矢量双视图地铁底图**：支持「标准拓扑图」与「真实地理比例」双投影切换，完整渲染 28 条北京轨道交通线路与 425 座站点，支持滚轮缩放、拖拽漫游、智能防重叠标注与高清 PNG 导出。
 - **实时等时线与时间轴回放**：采用平滑空间标量场与 Marching Squares 等值线算法，支持 0–120 分钟连续拖动、动画播放/倍速切换与分段可达性统计直方图。
