@@ -1,6 +1,13 @@
 # 北京地铁等时线 · Beijing Metro Isochrone
 
 基于 React + TypeScript + Tailwind CSS + HiDPI Canvas 全面重构的交互式北京地铁空间可达性与通勤分析工具。
+Vibe Coding by Gemini Neon.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://img.jon.observer/archive/beijingmetrovisualization-dark-resized.gif">
+  <source media="(prefers-color-scheme: light)" srcset="https://img.jon.observer/archive/beijingmetrovisualization-resized.gif">
+  <img alt="功能预览图" src="https://img.jon.observer/archive/beijingmetrovisualization.gif" width="600">
+</picture>
 
 ## 核心功能
 
