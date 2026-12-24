@@ -64,7 +64,7 @@
             },
             "车公庄西始发空车": {starts_with: "车公庄西"},
             "朝阳门始发空车": {starts_with: "朝阳门"},
-            "通州北关小交路": {ends_with: "通州北关"},
+            "通州北关小交路": {real_end: "通州北关", ends_with: "通运门"},
             "草房回库车": {ends_with: "草房"},
             "草房出库车": {starts_with: "草房"},
             "潞城回库车": {ends_with: "潞城"},
@@ -170,7 +170,7 @@
                 }
             },
             "西行": {
-                derive_from: {station: "苹果园", name: "西行", offset: 2},
+                derive_from: {station: "苹果园", offset: 2}
             }
         },
         "苹果园": {
@@ -4801,7 +4801,7 @@
         },
         "潞阳": {
             "东行": {
-                derive_from: {station: "潞城", name: "东行", offset: 3, exclude: ["潞城回库车", "快速", "特别快速"]}
+                derive_from: {station: "潞城", offset: 3, exclude: ["潞城回库车", "快速", "特别快速"]}
             },
             "西行": {
                 "工作日": {
