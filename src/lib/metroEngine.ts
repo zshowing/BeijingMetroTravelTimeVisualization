@@ -3,17 +3,23 @@ import type {
   MetroLine,
   MetroStation,
   ModelParams,
+  PlannedRoute,
+  RouteLeg,
   ShortestPathResult,
 } from '../types/metro';
+import { calculateRouteFare } from './fareEngine';
 
-interface GraphEdge {
+export interface GraphEdge {
   to: number;
   weight: number;
+  walkMinutes: number;
+  waitMinutes: number;
   distMeters: number;
   kind: 1 | 2 | 3; // 1 = ride, 2 = transfer, 3 = virtual transfer
 }
 
 export interface TransitGraph {
+  dataset: MetroDataset;
   nodes: { station: string; line: string }[];
   stationNodes: Map<string, number[]>;
   edges: GraphEdge[][];
@@ -75,9 +81,16 @@ class MinHeap {
   }
 }
 
-function transferKey(station: string, lineA: string, lineB: string): string {
-  const [a, b] = lineA < lineB ? [lineA, lineB] : [lineB, lineA];
-  return `${station}||${a}||${b}`;
+function directedTransferKey(station: string, fromLine: string, toLine: string): string {
+  return `${station}||${fromLine}->${toLine}`;
+}
+
+function getLineWaitMinutes(line: MetroLine | undefined, params: ModelParams): number {
+  if (!line || params.waitFactor <= 0) return 0;
+  const headway = params.usePeakHeadway
+    ? (line.peakHeadwayMinutes ?? line.headwayMinutes ?? 4)
+    : (line.headwayMinutes ?? 5);
+  return headway * params.waitFactor;
 }
 
 export function buildTransitGraph(dataset: MetroDataset, params: ModelParams): TransitGraph {
@@ -97,7 +110,7 @@ export function buildTransitGraph(dataset: MetroDataset, params: ModelParams): T
   }
 
   for (const t of dataset.transfers) {
-    transferLookup.set(transferKey(t.station, t.lineA, t.lineB), {
+    transferLookup.set(directedTransferKey(t.station, t.fromLine, t.toLine), {
       minutes: t.minutes,
       distance: t.distance,
       stairs: t.stairs,
@@ -122,7 +135,15 @@ export function buildTransitGraph(dataset: MetroDataset, params: ModelParams): T
     return idx;
   };
 
-  const addEdge = (u: number, v: number, weight: number, distMeters: number, kind: 1 | 2 | 3) => {
+  const addEdge = (
+    u: number,
+    v: number,
+    weight: number,
+    distMeters: number,
+    kind: 1 | 2 | 3,
+    walkMinutes = 0,
+    waitMinutes = 0
+  ) => {
     const adj = edges[u];
     for (let i = 0; i < adj.length; i++) {
       if (adj[i].to === v) {
@@ -130,59 +151,73 @@ export function buildTransitGraph(dataset: MetroDataset, params: ModelParams): T
           adj[i].weight = weight;
           adj[i].distMeters = distMeters;
           adj[i].kind = kind;
+          adj[i].walkMinutes = walkMinutes;
+          adj[i].waitMinutes = waitMinutes;
         }
         return;
       }
     }
-    adj.push({ to: v, weight, distMeters, kind });
+    adj.push({ to: v, weight, walkMinutes, waitMinutes, distMeters, kind });
   };
 
-  // 1. Add line ride segments
+  // 1. Add line ride segments (respecting directed one-way segments such as Capital Airport Express loop)
   for (const line of dataset.lines) {
     lineMap.set(line.name, line);
     const speedKmh = Math.max(12, line.designSpeed * params.speedFactor);
     const metersPerMin = (speedKmh * 1000) / 60;
 
-    for (const [fromSt, toSt, distMeters] of line.segments) {
+    for (const seg of line.segments) {
+      const fromSt = seg[0];
+      const toSt = seg[1];
+      const distMeters = seg[2];
+      const isDirected = seg[3] === 1;
       const minutes = distMeters / metersPerMin + params.dwellMinutes;
       const u = getNode(fromSt, line.name);
       const v = getNode(toSt, line.name);
       addEdge(u, v, minutes, distMeters, 1);
-      addEdge(v, u, minutes, distMeters, 1);
-    }
-  }
-
-  // 2. Add in-station transfers
-  for (const [station, nodeList] of stationNodes.entries()) {
-    if (nodeList.length <= 1) continue;
-    for (let i = 0; i < nodeList.length; i++) {
-      for (let j = i + 1; j < nodeList.length; j++) {
-        const u = nodeList[i];
-        const v = nodeList[j];
-        const lineA = nodes[u].line;
-        const lineB = nodes[v].line;
-        const rec = transferLookup.get(transferKey(station, lineA, lineB));
-        const baseMinutes = rec ? rec.minutes : dataset.meta.defaultTransferMinutes;
-        const weight = Math.max(0.5, baseMinutes * params.transferScale);
-        addEdge(u, v, weight, 0, 2);
-        addEdge(v, u, weight, 0, 2);
+      if (!isDirected) {
+        addEdge(v, u, minutes, distMeters, 1);
       }
     }
   }
 
-  // 3. Add virtual out-of-station transfers
+  // 2. Add directed in-station transfers (walk time * transferScale + expected platform wait time)
+  for (const [station, nodeList] of stationNodes.entries()) {
+    if (nodeList.length <= 1) continue;
+    for (let i = 0; i < nodeList.length; i++) {
+      for (let j = 0; j < nodeList.length; j++) {
+        if (i === j) continue;
+        const u = nodeList[i];
+        const v = nodeList[j];
+        const fromLine = nodes[u].line;
+        const toLine = nodes[v].line;
+        const rec =
+          transferLookup.get(directedTransferKey(station, fromLine, toLine)) ??
+          transferLookup.get(directedTransferKey(station, toLine, fromLine));
+        const baseWalk = rec ? rec.minutes : dataset.meta.defaultTransferMinutes;
+        const walkMinutes = Math.max(0.25, baseWalk * params.transferScale);
+        const waitMinutes = getLineWaitMinutes(lineMap.get(toLine), params);
+        const weight = Math.max(0.5, walkMinutes + waitMinutes);
+        addEdge(u, v, weight, 0, 2, walkMinutes, waitMinutes);
+      }
+    }
+  }
+
+  // 3. Add virtual out-of-station transfers (both directions, adding destination line wait time)
   for (const vt of dataset.virtualTransfers) {
     const uKey = `${vt.fromStation}@@${vt.fromLine}`;
     const vKey = `${vt.toStation}@@${vt.toLine}`;
     const u = nodeIndex.get(uKey);
     const v = nodeIndex.get(vKey);
     if (u === undefined || v === undefined) continue;
-    const weight = Math.max(1, vt.minutes * params.transferScale);
-    addEdge(u, v, weight, 0, 3);
-    addEdge(v, u, weight, 0, 3);
+    const walkMinutes = Math.max(1, vt.minutes * params.transferScale);
+    const waitToV = getLineWaitMinutes(lineMap.get(vt.toLine), params);
+    const waitToU = getLineWaitMinutes(lineMap.get(vt.fromLine), params);
+    addEdge(u, v, walkMinutes + waitToV, 0, 3, walkMinutes, waitToV);
+    addEdge(v, u, walkMinutes + waitToU, 0, 3, walkMinutes, waitToU);
   }
 
-  return { nodes, stationNodes, edges, transferLookup, lineMap, stationMap };
+  return { dataset, nodes, stationNodes, edges, transferLookup, lineMap, stationMap };
 }
 
 export function runDijkstra(graph: TransitGraph, origin: string): ShortestPathResult {
@@ -226,9 +261,11 @@ export function runDijkstra(graph: TransitGraph, origin: string): ShortestPathRe
 
   const stationTimes = new Map<string, number>();
   const stationTransfers = new Map<string, number>();
+  const stationBestNode = new Map<string, number>();
   const nodeTimes = new Map<string, number>();
   const segmentDurations = new Map<string, number>();
   const transferPulses: ShortestPathResult['transferPulses'] = [];
+  const virtualTransferPulses: ShortestPathResult['virtualTransferPulses'] = [];
 
   for (let i = 0; i < n; i++) {
     const t = dist[i];
@@ -236,7 +273,7 @@ export function runDijkstra(graph: TransitGraph, origin: string): ShortestPathRe
     const node = graph.nodes[i];
     nodeTimes.set(`${node.station}@@${node.line}`, t);
 
-    // Record in-station transfer wait intervals for subtle transfer ripple animation
+    // Record in-station transfer wait intervals along the shortest-path tree
     if (parentKind[i] === 2 && parentNode[i] >= 0) {
       const startT = dist[parentNode[i]];
       if (t - startT > 0.25) {
@@ -249,7 +286,21 @@ export function runDijkstra(graph: TransitGraph, origin: string): ShortestPathRe
       }
     }
 
-    // Record physical ride durations on each line segment
+    // Record out-of-station virtual transfer walks strictly along the shortest-path tree
+    if (parentKind[i] === 3 && parentNode[i] >= 0) {
+      const prevNode = graph.nodes[parentNode[i]];
+      const startT = dist[parentNode[i]];
+      if (t - startT > 0.25) {
+        virtualTransferPulses.push({
+          fromStation: prevNode.station,
+          toStation: node.station,
+          startTime: startT,
+          endTime: t,
+        });
+      }
+    }
+
+    // Record physical directed ride durations on each line segment
     const adj = graph.edges[i];
     for (let k = 0; k < adj.length; k++) {
       const e = adj[k];
@@ -273,6 +324,7 @@ export function runDijkstra(graph: TransitGraph, origin: string): ShortestPathRe
     if (bestIdx !== -1 && Number.isFinite(bestT)) {
       stationTimes.set(station, bestT);
       stationTransfers.set(station, transfers[bestIdx]);
+      stationBestNode.set(station, bestIdx);
     }
   }
 
@@ -280,8 +332,110 @@ export function runDijkstra(graph: TransitGraph, origin: string): ShortestPathRe
     origin,
     stationTimes,
     stationTransfers,
+    stationBestNode,
     nodeTimes,
+    parentNode,
+    parentKind,
     segmentDurations,
     transferPulses,
+    virtualTransferPulses,
+  };
+}
+
+/**
+ * Reconstructs the exact shortest path (grouped by line legs, transfers, distance, and fare)
+ * from the Dijkstra result's origin to any reachable destination station.
+ */
+export function reconstructRoute(
+  graph: TransitGraph,
+  result: ShortestPathResult,
+  destination: string
+): PlannedRoute | null {
+  if (!destination || destination === result.origin) return null;
+  const endNode = result.stationBestNode.get(destination);
+  if (endNode === undefined) return null;
+
+  // Backtrack node indices
+  const nodeChain: number[] = [];
+  let cur = endNode;
+  const guard = graph.nodes.length + 2;
+  let steps = 0;
+  while (cur !== -1 && steps++ < guard) {
+    nodeChain.push(cur);
+    cur = result.parentNode[cur];
+  }
+  nodeChain.reverse();
+  if (nodeChain.length < 2) return null;
+
+  const legs: RouteLeg[] = [];
+  let totalDistMeters = 0;
+  let transferCount = 0;
+
+  for (let i = 0; i < nodeChain.length - 1; i++) {
+    const u = nodeChain[i];
+    const v = nodeChain[i + 1];
+    const uNode = graph.nodes[u];
+    const vNode = graph.nodes[v];
+    const edge = graph.edges[u].find((e) => e.to === v);
+    if (!edge) continue;
+
+    if (edge.kind === 1) {
+      totalDistMeters += edge.distMeters;
+      const lastLeg = legs[legs.length - 1];
+      if (lastLeg && lastLeg.kind === 'ride' && lastLeg.line === uNode.line) {
+        lastLeg.stations.push(vNode.station);
+        lastLeg.minutes += edge.weight;
+        lastLeg.distMeters += edge.distMeters;
+      } else {
+        legs.push({
+          kind: 'ride',
+          line: uNode.line,
+          stations: [uNode.station, vNode.station],
+          minutes: edge.weight,
+          distMeters: edge.distMeters,
+        });
+      }
+    } else if (edge.kind === 2) {
+      transferCount++;
+      const rec =
+        graph.transferLookup.get(directedTransferKey(uNode.station, uNode.line, vNode.line)) ??
+        graph.transferLookup.get(directedTransferKey(uNode.station, vNode.line, uNode.line));
+      legs.push({
+        kind: 'transfer',
+        line: uNode.line,
+        toLine: vNode.line,
+        stations: [uNode.station],
+        minutes: edge.weight,
+        walkMinutes: edge.walkMinutes,
+        waitMinutes: edge.waitMinutes,
+        distMeters: 0,
+        stairs: rec?.stairs ?? null,
+      });
+    } else if (edge.kind === 3) {
+      transferCount++;
+      legs.push({
+        kind: 'virtual-transfer',
+        line: uNode.line,
+        toLine: vNode.line,
+        stations: [uNode.station, vNode.station],
+        minutes: edge.weight,
+        walkMinutes: edge.walkMinutes,
+        waitMinutes: edge.waitMinutes,
+        distMeters: 0,
+      });
+    }
+  }
+
+  const totalMinutes = result.stationTimes.get(destination) ?? 0;
+  const fare = calculateRouteFare(legs, graph.dataset.fareRules);
+
+  return {
+    origin: result.origin,
+    destination,
+    totalMinutes,
+    totalDistMeters,
+    transferCount,
+    legs,
+    fare,
   };
 }

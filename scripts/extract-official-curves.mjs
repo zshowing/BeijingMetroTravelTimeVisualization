@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const ROOT = process.cwd();
-const IMG_PATH = path.join(ROOT, 'public', 'assets', 'official.jpg');
+const IMG_PATH = path.join(ROOT, 'data', 'beijing', 'maps', 'official.jpg');
 const DATA_PATH = path.join(ROOT, 'src', 'data', 'metroData.json');
 const OUT_CURVES_PATH = path.join(ROOT, 'src', 'data', 'officialCurves.json');
 

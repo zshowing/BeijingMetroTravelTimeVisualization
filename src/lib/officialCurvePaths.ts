@@ -16,9 +16,16 @@ export interface LineTerminalBadge {
 export interface CompiledTrackSegment {
   from: string;
   to: string;
+  directed: boolean;
   points: Point2D[];
   cumLen: number[];
   totalLen: number;
+}
+
+export interface CompiledNetwork {
+  lines: CompiledVectorLine[];
+  bounds: NetworkBounds;
+  stationTrackAxes: Map<string, 'h' | 'v' | 'd'>;
 }
 
 export interface CompiledVectorLine {
@@ -163,11 +170,7 @@ export function compileVectorLines(
   dataset: MetroDataset,
   stationMap: Map<string, MetroStation>,
   projection: ProjectionMode
-): {
-  lines: CompiledVectorLine[];
-  bounds: NetworkBounds;
-  stationTrackAxes: Map<string, 'h' | 'v' | 'd'>;
-} {
+): CompiledNetwork {
   const compiled: CompiledVectorLine[] = [];
   let minX = Infinity;
   let maxX = -Infinity;
@@ -201,6 +204,13 @@ export function compileVectorLines(
     const label = getShortLineLabel(line.name);
     const style = getLineTrackStyle(line.name);
 
+    const directedSet = new Set<string>();
+    for (const seg of line.segments) {
+      if (seg[3] === 1) {
+        directedSet.add(`${seg[0]}->${seg[1]}`);
+      }
+    }
+
     const pushChainSegments = (stations: string[], closed: boolean) => {
       const count = closed ? stations.length : stations.length - 1;
       for (let i = 0; i < count; i++) {
@@ -214,7 +224,20 @@ export function compileVectorLines(
             acc += Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]);
             cumLen.push(acc);
           }
-          segments.push({ from, to, points: pts, cumLen, totalLen: acc });
+          const isDirectedFwd = directedSet.has(`${from}->${to}`);
+          const isDirectedRev = directedSet.has(`${to}->${from}`);
+          if (isDirectedRev && !isDirectedFwd) {
+            const revPts = [...pts].reverse();
+            const revCum: number[] = [0];
+            let rAcc = 0;
+            for (let k = 1; k < revPts.length; k++) {
+              rAcc += Math.hypot(revPts[k][0] - revPts[k - 1][0], revPts[k][1] - revPts[k - 1][1]);
+              revCum.push(rAcc);
+            }
+            segments.push({ from: to, to: from, directed: true, points: revPts, cumLen: revCum, totalLen: rAcc });
+          } else {
+            segments.push({ from, to, directed: isDirectedFwd, points: pts, cumLen, totalLen: acc });
+          }
         }
       }
     };

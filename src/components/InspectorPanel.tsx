@@ -1,66 +1,124 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeftRight,
+  Check,
   ChevronDown,
   ChevronUp,
+  Footprints,
+  Link2,
+  Navigation,
   Search,
   SlidersHorizontal,
+  Users,
+  X,
 } from 'lucide-react';
 import type {
+  DualCombineMode,
   MetroDataset,
   MetroStation,
   ModelParams,
+  PlannedRoute,
 } from '../types/metro';
 import { ISOCHRONE_PALETTE, getLevelColor } from '../lib/isochroneEngine';
+import { StationSearchBox } from './StationSearchBox';
 
 interface InspectorPanelProps {
   dataset: MetroDataset;
+  lineColors: Map<string, string>;
   isDark: boolean;
   originStation: string | null;
+  originStationB: string | null;
+  dualCombineMode: DualCombineMode;
+  destinationStation: string | null;
+  plannedRoute: PlannedRoute | null;
   stationTimes: Map<string, number> | null;
+  stationTimesA: Map<string, number> | null;
+  stationTimesB: Map<string, number> | null;
   stationTransfers: Map<string, number> | null;
   currentMinute: number;
   modelParams: ModelParams;
   onMinuteJump: (minute: number) => void;
   onSelectOrigin: (name: string) => void;
+  onSelectOriginB: (name: string | null) => void;
+  onDualCombineModeChange: (mode: DualCombineMode) => void;
+  onSelectDestination: (name: string | null) => void;
+  onSwapOriginDestination: () => void;
   onHoverStationFromList: (name: string | null) => void;
   onModelParamsChange: (params: ModelParams) => void;
+  onCopyShareLink: () => Promise<boolean>;
 }
 
 const MODEL_PRESETS: { label: string; params: ModelParams }[] = [
-  { label: '标准平峰', params: { speedFactor: 0.62, dwellMinutes: 0.5, transferScale: 1.0 } },
-  { label: '早晚高峰', params: { speedFactor: 0.54, dwellMinutes: 0.65, transferScale: 1.35 } },
-  { label: '畅行快节奏', params: { speedFactor: 0.72, dwellMinutes: 0.35, transferScale: 0.85 } },
+  {
+    label: '标准平峰',
+    params: {
+      speedFactor: 0.62,
+      dwellMinutes: 0.5,
+      transferScale: 1.0,
+      waitFactor: 0.5,
+      usePeakHeadway: false,
+    },
+  },
+  {
+    label: '早晚高峰',
+    params: {
+      speedFactor: 0.54,
+      dwellMinutes: 0.65,
+      transferScale: 1.35,
+      waitFactor: 0.5,
+      usePeakHeadway: true,
+    },
+  },
+  {
+    label: '畅行快节奏',
+    params: {
+      speedFactor: 0.72,
+      dwellMinutes: 0.35,
+      transferScale: 0.85,
+      waitFactor: 0.35,
+      usePeakHeadway: true,
+    },
+  },
 ];
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   dataset,
+  lineColors,
   isDark,
   originStation,
+  originStationB,
+  dualCombineMode,
+  destinationStation,
+  plannedRoute,
   stationTimes,
+  stationTimesA,
+  stationTimesB,
   stationTransfers,
   currentMinute,
   modelParams,
   onMinuteJump,
   onSelectOrigin,
+  onSelectOriginB,
+  onDualCombineModeChange,
+  onSelectDestination,
+  onSwapOriginDestination,
   onHoverStationFromList,
   onModelParamsChange,
+  onCopyShareLink,
 }) => {
   const [listFilter, setListFilter] = useState('');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
   const [showCalibration, setShowCalibration] = useState(false);
-
-  const lineColors = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const l of dataset.lines) m.set(l.name, l.color);
-    return m;
-  }, [dataset.lines]);
+  const [showDualPicker, setShowDualPicker] = useState(Boolean(originStationB));
+  const [showRoutePicker, setShowRoutePicker] = useState(Boolean(destinationStation));
+  const [copiedLink, setCopiedLink] = useState(false);
 
   const originObj = useMemo(
     () => dataset.stations.find((s) => s.name === originStation) || null,
     [dataset.stations, originStation]
   );
 
-  // Detect same-name out-of-station virtual transfer siblings (e.g. 大钟寺(12号线) <-> 大钟寺(13号线))
+  // Detect same-name out-of-station virtual transfer siblings (大钟寺 / 木樨地)
   const originVirtualHallSiblings = useMemo(() => {
     if (!originObj || !originObj.name.includes('(')) return null;
     const baseName = originObj.name.replace(/\([^)]*\)/g, '');
@@ -80,16 +138,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     return { siblings, walkMinutes: vt?.minutes };
   }, [dataset.stations, dataset.virtualTransfers, originObj]);
 
-  // Reachability statistics for Isochrone Mode
+  // Reachability statistics
   const stats = useMemo(() => {
     if (!stationTimes) {
       return {
         reachableNow: 0,
         within30: 0,
-        within60: 0,
         avgTime: 0,
         maxTime: 0,
-        farthestStation: '',
         buckets: [] as {
           label: string;
           level: number;
@@ -101,25 +157,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     }
     let reachableNow = 0;
     let within30 = 0;
-    let within60 = 0;
     let sum = 0;
     let count = 0;
     let maxTime = 0;
-    let farthestStation = '';
 
     const bandCounts = new Array(ISOCHRONE_PALETTE.length).fill(0);
 
-    for (const [name, t] of stationTimes.entries()) {
+    for (const t of stationTimes.values()) {
       if (!Number.isFinite(t)) continue;
       count++;
       sum += t;
       if (t <= currentMinute) reachableNow++;
       if (t <= 30) within30++;
-      if (t <= 60) within60++;
-      if (t > maxTime) {
-        maxTime = t;
-        farthestStation = name;
-      }
+      if (t > maxTime) maxTime = t;
       for (let i = 0; i < ISOCHRONE_PALETTE.length; i++) {
         if (t <= ISOCHRONE_PALETTE[i].level) {
           bandCounts[i]++;
@@ -139,26 +189,32 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     return {
       reachableNow,
       within30,
-      within60,
       avgTime: count > 0 ? sum / count : 0,
       maxTime,
-      farthestStation,
       buckets,
     };
   }, [stationTimes, currentMinute, isDark]);
 
-  // Filtered reachable stations list
+  // Filtered reachable stations list (supports Chinese, pinyin, initials, lines, aliases)
   const reachableList = useMemo(() => {
     if (!stationTimes) return [];
-    const q = listFilter.trim().toLowerCase();
-    const list: { station: MetroStation; time: number; transfers: number }[] = [];
+    const q = listFilter.trim().toLowerCase().replace(/\s+/g, '');
+    const list: {
+      station: MetroStation;
+      time: number;
+      timeA?: number;
+      timeB?: number;
+      transfers: number;
+    }[] = [];
     for (const s of dataset.stations) {
-      if (s.name === originStation) continue;
+      if (!originStationB && s.name === originStation) continue;
       const t = stationTimes.get(s.name);
       if (t === undefined || t > currentMinute) continue;
       if (
         q &&
         !s.name.toLowerCase().includes(q) &&
+        !(s.pinyin && s.pinyin.includes(q)) &&
+        !(s.initials && s.initials.includes(q)) &&
         !s.lines.some((l) => l.toLowerCase().includes(q)) &&
         !s.aliases.some((a) => a.toLowerCase().includes(q))
       ) {
@@ -167,14 +223,35 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       list.push({
         station: s,
         time: t,
+        timeA: stationTimesA?.get(s.name),
+        timeB: stationTimesB?.get(s.name),
         transfers: stationTransfers?.get(s.name) ?? 0,
       });
     }
     list.sort((a, b) => (sortOrder === 'asc' ? a.time - b.time : b.time - a.time));
     return list;
-  }, [dataset.stations, originStation, stationTimes, stationTransfers, currentMinute, listFilter, sortOrder]);
+  }, [
+    dataset.stations,
+    originStation,
+    originStationB,
+    stationTimes,
+    stationTimesA,
+    stationTimesB,
+    stationTransfers,
+    currentMinute,
+    listFilter,
+    sortOrder,
+  ]);
 
   const maxBucketCount = Math.max(1, ...stats.buckets.map((b) => b.count));
+
+  const handleCopyLink = async () => {
+    const ok = await onCopyShareLink();
+    if (ok) {
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 1800);
+    }
+  };
 
   return (
     <aside className="w-full lg:w-[368px] shrink-0 h-full flex flex-col bg-white dark:bg-[#111827] border-l border-slate-200 dark:border-slate-800 overflow-hidden">
@@ -189,7 +266,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 未选择站点
               </h2>
               <p className="mt-2 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                点击地图上任意地铁站，或使用上方搜索框检索站名，即可生成 10–120 分钟动态等时圈与全网可达性分析。点击地图空白处可随时清空视图。
+                点击地图上任意地铁站，或使用上方搜索框输入站名/拼音首字母，即可生成 10–120 分钟动态等时圈。右键或 Shift+点击任意目的站可查看最短路线与精确票价。
               </p>
             </div>
 
@@ -213,20 +290,43 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
         )}
 
-        {/* ================= ISOCHRONE INSPECTOR ================= */}
+        {/* ================= ISOCHRONE & ROUTE INSPECTOR ================= */}
         {originObj && (
           <div className="divide-y divide-slate-200/80 dark:divide-slate-800">
-            {/* Origin Summary Header */}
+            {/* Origin Summary Header + Quick Mode Toggles */}
             <section className="px-5 py-4">
-              <div className="min-w-0">
-                <div className="text-xs text-slate-400 dark:text-slate-500">当前出发站点</div>
-                <h2 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100 mt-0.5 truncate">
-                  {originObj.name}
-                </h2>
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs text-slate-400 dark:text-slate-500">
+                    {originStationB ? '起点 A · 双站交集对比' : '当前出发站点'}
+                  </div>
+                  <h2 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100 mt-0.5 truncate">
+                    {originObj.name}
+                  </h2>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleCopyLink}
+                  title="复制当前视图分享链接"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+                >
+                  {copiedLink ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-500" />
+                      <span className="text-emerald-600 dark:text-emerald-400">已复制</span>
+                    </>
+                  ) : (
+                    <>
+                      <Link2 className="w-3.5 h-3.5" />
+                      <span>分享</span>
+                    </>
+                  )}
+                </button>
               </div>
 
-              {/* Lines metadata - unboxed clean typography with square color markers */}
-              <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+              {/* Lines metadata */}
+              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
                 {originObj.lines.map((lineName) => (
                   <span key={lineName} className="inline-flex items-center gap-1.5">
                     <span
@@ -238,7 +338,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 ))}
                 {originObj.isTransfer && (
                   <>
-                    <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                    <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                      ·
+                    </span>
                     <span className="text-slate-500 dark:text-slate-400">
                       {originObj.lines.length}线换乘枢纽
                     </span>
@@ -246,7 +348,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 )}
               </div>
 
-              {/* One-click hall switcher for out-of-station virtual transfer hubs (大钟寺 / 木樨地) */}
+              {/* Out-of-station hall switcher */}
               {originVirtualHallSiblings && (
                 <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800/80">
                   <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 mb-1.5">
@@ -283,13 +385,254 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   </div>
                 </div>
               )}
+
+              {/* Quick Feature Pills: Route/Fare Planner & Dual-Origin Intersection */}
+              <div className="mt-3 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowRoutePicker((prev) => {
+                      const next = !prev;
+                      if (next && !originStationB) setShowDualPicker(false);
+                      return next;
+                    });
+                  }}
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                    destinationStation || showRoutePicker
+                      ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                      : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Navigation className="w-3.5 h-3.5" />
+                  <span>{destinationStation ? `去 ${destinationStation}` : '路线与票价'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDualPicker((prev) => {
+                      const next = !prev;
+                      if (next && !destinationStation) setShowRoutePicker(false);
+                      return next;
+                    });
+                  }}
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                    originStationB || showDualPicker
+                      ? 'bg-orange-50 dark:bg-orange-950/50 border-orange-200 dark:border-orange-800 text-orange-700 dark:text-orange-300'
+                      : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>{originStationB ? `合选 ${originStationB}` : '双站交集'}</span>
+                </button>
+              </div>
+
+              {/* Dual-Origin Picker (Housing / Meeting Point Finder) */}
+              {(showDualPicker || originStationB) && (
+                <div className="mt-2.5 p-2.5 rounded-lg bg-orange-50/70 dark:bg-orange-950/25 border border-orange-200/80 dark:border-orange-800/60 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] font-medium text-orange-800 dark:text-orange-300">
+                    <span>添加第二个出发站（租房/聚会选址）</span>
+                    {originStationB && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectOriginB(null);
+                          setShowDualPicker(false);
+                        }}
+                        className="text-orange-600 dark:text-orange-400 hover:underline cursor-pointer"
+                      >
+                        退出双站
+                      </button>
+                    )}
+                  </div>
+                  <StationSearchBox
+                    stations={dataset.stations}
+                    lineColors={lineColors}
+                    value={originStationB}
+                    placeholder="搜索起点 B（支持拼音）..."
+                    accentDotColor={isDark ? '#FB923C' : '#EA580C'}
+                    labelPrefix="B"
+                    compact
+                    onSelect={(name) => onSelectOriginB(name)}
+                    onClear={() => onSelectOriginB(null)}
+                  />
+                  {originStationB && (
+                    <div className="grid grid-cols-2 gap-1 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => onDualCombineModeChange('max')}
+                        className={`py-1 px-2 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                          dualCombineMode === 'max'
+                            ? 'bg-orange-600 text-white dark:bg-orange-500 dark:text-slate-950'
+                            : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-orange-200/70 dark:border-slate-700'
+                        }`}
+                      >
+                        共同可达 (取大值)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDualCombineModeChange('avg')}
+                        className={`py-1 px-2 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                          dualCombineMode === 'avg'
+                            ? 'bg-orange-600 text-white dark:bg-orange-500 dark:text-slate-950'
+                            : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-orange-200/70 dark:border-slate-700'
+                        }`}
+                      >
+                        平均耗时 (取均值)
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* A->B Destination Search Box */}
+              {(showRoutePicker || destinationStation) && (
+                <div className="mt-2.5 p-2.5 rounded-lg bg-rose-50/70 dark:bg-rose-950/25 border border-rose-200/80 dark:border-rose-800/60 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] font-medium text-rose-800 dark:text-rose-300">
+                    <span>最短路线与票价规划（右键地图亦可）</span>
+                    <div className="flex items-center gap-2">
+                      {destinationStation && (
+                        <button
+                          type="button"
+                          onClick={onSwapOriginDestination}
+                          title="互换起点与终点"
+                          className="inline-flex items-center gap-0.5 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                        >
+                          <ArrowLeftRight className="w-3 h-3" />
+                          <span>互换</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectDestination(null);
+                          setShowRoutePicker(false);
+                        }}
+                        aria-label="关闭路线规划"
+                        className="text-rose-500 hover:text-rose-700 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <StationSearchBox
+                    stations={dataset.stations}
+                    lineColors={lineColors}
+                    value={destinationStation}
+                    placeholder="搜索目的站点（如：国贸 / t3）..."
+                    accentDotColor={isDark ? '#F43F5E' : '#E11D48'}
+                    labelPrefix="终"
+                    compact
+                    onSelect={(name) => onSelectDestination(name)}
+                    onClear={() => onSelectDestination(null)}
+                  />
+                </div>
+              )}
             </section>
+
+            {/* ================= PLANNED ROUTE & FARE CARD ================= */}
+            {plannedRoute && (
+              <section className="px-5 py-4 bg-slate-50/70 dark:bg-slate-900/50">
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      最快路线 · {plannedRoute.origin} → {plannedRoute.destination}
+                    </div>
+                    <div className="mt-0.5 flex items-baseline gap-2.5">
+                      <span className="text-xl font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                        {Math.round(plannedRoute.totalMinutes)} 分钟
+                      </span>
+                      <span className="text-sm font-mono font-semibold text-rose-600 dark:text-rose-400">
+                        ¥{plannedRoute.fare.totalFare}
+                      </span>
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        {(plannedRoute.totalDistMeters / 1000).toFixed(1)} km ·{' '}
+                        {plannedRoute.transferCount === 0
+                          ? '直达'
+                          : `换乘 ${plannedRoute.transferCount} 次`}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Multi-zone Fare Breakdown (when airport express / tram involved) */}
+                {plannedRoute.fare.breakdown.length > 1 && (
+                  <div className="mb-3 flex flex-wrap gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    {plannedRoute.fare.breakdown.map((b, idx) => (
+                      <span
+                        key={`${b.groupName}-${idx}`}
+                        className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 font-mono"
+                      >
+                        {b.groupName} ¥{b.fare}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {/* Step-by-Step Route Timeline */}
+                <div className="space-y-2">
+                  {plannedRoute.legs.map((leg, idx) => {
+                    if (leg.kind === 'ride') {
+                      const color = lineColors.get(leg.line) || '#64748B';
+                      const stopCount = Math.max(1, leg.stations.length - 1);
+                      return (
+                        <div
+                          key={`ride-${idx}`}
+                          className="flex gap-2.5 text-xs bg-white dark:bg-slate-800/70 rounded-lg p-2.5 border border-slate-200/70 dark:border-slate-700/70"
+                        >
+                          <div
+                            className="w-1 rounded-full shrink-0 self-stretch"
+                            style={{ backgroundColor: color }}
+                          />
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                {leg.line}
+                              </span>
+                              <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                {Math.round(leg.minutes)}分 · {stopCount}站 ·{' '}
+                                {(leg.distMeters / 1000).toFixed(1)}km
+                              </span>
+                            </div>
+                            <div className="mt-1 text-slate-600 dark:text-slate-300 truncate">
+                              {leg.stations[0]} → {leg.stations[leg.stations.length - 1]}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div
+                        key={`xfer-${idx}`}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/50 text-[11px] text-amber-900 dark:text-amber-200"
+                      >
+                        <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                          <Footprints className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                          <span className="truncate">
+                            {leg.kind === 'virtual-transfer'
+                              ? `出站换乘 ${leg.stations[0]} → ${leg.stations[1]}`
+                              : `${leg.stations[0]} 换乘 ${leg.toLine}`}
+                          </span>
+                        </span>
+                        <span className="font-mono tabular-nums shrink-0 text-amber-700 dark:text-amber-300">
+                          {leg.minutes.toFixed(1)}分
+                          {leg.walkMinutes !== undefined && leg.waitMinutes !== undefined && leg.waitMinutes > 0.1
+                            ? ` (步${leg.walkMinutes.toFixed(1)}+等${leg.waitMinutes.toFixed(1)})`
+                            : ''}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
 
             {/* 3-Column Reachability KPI Strip */}
             <section className="px-5 py-4 grid grid-cols-3 gap-3">
               <div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {Math.round(currentMinute)}分内可达
+                  {Math.round(currentMinute)}分内{originStationB ? '合选' : '可达'}
                 </div>
                 <div className="mt-1 flex items-baseline gap-1">
                   <span className="text-xl font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
@@ -378,7 +721,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <section className="px-5 py-4">
               <div className="flex items-center justify-between gap-2 mb-2.5">
                 <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  可达站点清单
+                  {originStationB ? '双站合选站点清单' : '可达站点清单'}
                   <span className="ml-1.5 font-mono font-normal tabular-nums text-slate-400">
                     ({reachableList.length})
                   </span>
@@ -398,7 +741,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   type="text"
                   value={listFilter}
                   onChange={(e) => setListFilter(e.target.value)}
-                  placeholder="筛选可达站点或线路..."
+                  placeholder="筛选站名、拼音首字母或线路..."
                   className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/80 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 outline-none focus:border-sky-500"
                 />
               </div>
@@ -409,13 +752,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     当前时间范围内暂无匹配站点，试试拖动底部滑块延长时间。
                   </div>
                 ) : (
-                  reachableList.slice(0, 80).map(({ station, time, transfers }) => (
+                  reachableList.slice(0, 80).map(({ station, time, timeA, timeB, transfers }) => (
                     <div
                       key={station.name}
                       onMouseEnter={() => onHoverStationFromList(station.name)}
                       onMouseLeave={() => onHoverStationFromList(null)}
                       onClick={() => onSelectOrigin(station.name)}
-                      className="flex items-center justify-between gap-2 py-2 px-1.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
+                      className="group flex items-center justify-between gap-2 py-2 px-1.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
                     >
                       <div className="min-w-0 flex items-center gap-2">
                         <span
@@ -425,16 +768,39 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         <span className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
                           {station.name}
                         </span>
-                        <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
-                          {transfers === 0 ? '直达' : `${transfers}次换乘`}
+                        {originStationB && timeA !== undefined && timeB !== undefined ? (
+                          <span className="text-[10px] font-mono tabular-nums text-slate-400 dark:text-slate-500 shrink-0">
+                            {Math.round(timeA)}/{Math.round(timeB)}m
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                            {transfers === 0 ? '直达' : `${transfers}次换乘`}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {!originStationB && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectDestination(station.name);
+                              setShowRoutePicker(true);
+                            }}
+                            title={`查看从 ${originStation} 到 ${station.name} 的最短路线与票价`}
+                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 px-1.5 py-0.5 rounded text-[10px] font-medium bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/60 transition-opacity cursor-pointer"
+                          >
+                            路线
+                          </button>
+                        )}
+                        <span
+                          className="text-xs font-mono font-semibold tabular-nums"
+                          style={{ color: getLevelColor(time, isDark) }}
+                        >
+                          {Math.round(time)}m
                         </span>
                       </div>
-                      <span
-                        className="text-xs font-mono font-semibold tabular-nums shrink-0"
-                        style={{ color: getLevelColor(time, isDark) }}
-                      >
-                        {Math.round(time)}m
-                      </span>
                     </div>
                   ))
                 )}
@@ -454,13 +820,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         <button
           type="button"
           onClick={() => setShowCalibration((prev) => !prev)}
+          aria-expanded={showCalibration}
           className="w-full px-5 py-2.5 flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
         >
           <span className="inline-flex items-center gap-2">
             <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
-            速度与换乘模型校准
+            速度、换乘与候车模型校准
           </span>
-          {showCalibration ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+          {showCalibration ? (
+            <ChevronDown className="w-3.5 h-3.5" />
+          ) : (
+            <ChevronUp className="w-3.5 h-3.5" />
+          )}
         </button>
 
         {showCalibration && (
@@ -469,7 +840,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               {MODEL_PRESETS.map((preset) => {
                 const isSelected =
                   Math.abs(modelParams.speedFactor - preset.params.speedFactor) < 0.01 &&
-                  Math.abs(modelParams.transferScale - preset.params.transferScale) < 0.05;
+                  Math.abs(modelParams.transferScale - preset.params.transferScale) < 0.05 &&
+                  Math.abs(modelParams.waitFactor - preset.params.waitFactor) < 0.05;
                 return (
                   <button
                     key={preset.label}
@@ -530,7 +902,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
               <div>
                 <div className="flex justify-between text-slate-500 dark:text-slate-400 mb-1">
-                  <span>换乘步行及候车权重</span>
+                  <span>换乘步行走廊权重</span>
                   <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
                     {modelParams.transferScale.toFixed(2)}x
                   </span>
@@ -543,6 +915,26 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   value={modelParams.transferScale}
                   onChange={(e) =>
                     onModelParamsChange({ ...modelParams, transferScale: Number(e.target.value) })
+                  }
+                  className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-slate-500 dark:text-slate-400 mb-1">
+                  <span>换乘候车系数 (占发车间隔比例)</span>
+                  <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                    {Math.round(modelParams.waitFactor * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1.0}
+                  step={0.05}
+                  value={modelParams.waitFactor}
+                  onChange={(e) =>
+                    onModelParamsChange({ ...modelParams, waitFactor: Number(e.target.value) })
                   }
                   className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
                 />

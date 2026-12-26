@@ -1,4 +1,4 @@
-import type { MetroStation, ProjectionMode } from '../types/metro';
+import type { DualCombineMode, MetroStation, ProjectionMode } from '../types/metro';
 
 export interface IsochroneLevelStyle {
   level: number;
@@ -171,9 +171,6 @@ export function getBandNetworkContrast(minutes: number): number {
 
 /**
  * Returns the contrast (1.0 -> 0.14) for unreached areas ahead of the expanding wavefront.
- * At currentMinute = 0 (moment of click), returns 1.0 so the map never abruptly snaps dark/dim;
- * as the wave expands outward, unreached regions gently recede in lockstep while always staying
- * softly below the active wavefront's band contrast.
  */
 export function getUnreachedWaveAlpha(currentMinute: number): number {
   const t = Math.max(0, Math.min(1, currentMinute / 75));
@@ -194,6 +191,9 @@ export interface IsochroneField {
 
 const GRID_COLS = 280;
 const GRID_ROWS = 210;
+
+// Walking speed for geographic-mode physical calibration: ~4.8 km/h = 80 meters/minute
+const WALK_METERS_PER_MIN = 80;
 
 function interp(p1: number, p2: number, v1: number, v2: number, threshold: number): number {
   const denom = v2 - v1;
@@ -305,9 +305,7 @@ export interface RailTimeSample {
 /**
  * Computes an exact, zero-lag travel-time scalar field across the map using dense Euclidean
  * rail-trajectory stamping followed by 4-pass 2D Godunov Eikonal Fast Sweeping (|∇T| = walkMinPerPx).
- * Because there is no upward-biasing IDW averaging or Gaussian lag blur, T(x, y) equals the exact
- * train passage time along every curved rail — keeping the isochrone contour & heatmap strictly
- * locked 1:1 to every moving subway light-beam head!
+ * In geographic projection, `walkMinPerPx` is physically calibrated from `realMetersPerPx` (~4.8 km/h walk).
  */
 export function computeIsochroneField(
   stations: MetroStation[],
@@ -315,19 +313,21 @@ export function computeIsochroneField(
   projection: ProjectionMode,
   width: number,
   height: number,
-  railSamples: RailTimeSample[] = []
+  railSamples: RailTimeSample[] = [],
+  realMetersPerPx = 80
 ): IsochroneField {
   const cols = GRID_COLS;
   const rows = GRID_ROWS;
   const stepX = width / (cols - 1);
   const stepY = height / (rows - 1);
-  const h = (stepX + stepY) * 0.5; // ~6.7px square grid cells
+  const h = (stepX + stepY) * 0.5;
 
-  // Access penalty in minutes per map-pixel away from the transit rail corridor
-  const walkMinPerPx = projection === 'schematic' ? 0.26 : 0.3;
-  // Snug rail-corridor half-width (px) so the active contour wraps directly around each moving train head
-  const railRadiusPx = 5.2;
-  const stampRangeCells = 2; // 5x5 exact Euclidean seed stamp around each station & rail sample
+  // Access penalty in minutes per map-pixel away from the transit rail corridor.
+  // In geographic mode, calibrate physically from meters/px at ~4.8 km/h (80 m/min).
+  const walkMinPerPx =
+    projection === 'schematic' ? 0.26 : Math.max(0.35, Math.min(1.3, realMetersPerPx / WALK_METERS_PER_MIN));
+  const railRadiusPx = projection === 'schematic' ? 5.2 : 3.2;
+  const stampRangeCells = 2;
 
   const values = new Float32Array(cols * rows);
   values.fill(999);
@@ -370,8 +370,7 @@ export function computeIsochroneField(
     stampPoint(r.x, r.y, r.time);
   }
 
-  // Exact 2D Godunov upwind Eikonal solver: 4 directional sweeps propagate true circular
-  // Euclidean travel-time envelopes outward from every rail curve in ~1.5ms with zero lag.
+  // Exact 2D Godunov upwind Eikonal solver: 4 directional sweeps
   const sh = walkMinPerPx * h;
   const twoSh2 = 2 * sh * sh;
 
@@ -402,26 +401,20 @@ export function computeIsochroneField(
     }
   };
 
-  // Sweep 1: top-left -> bottom-right
   for (let y = 0; y < rows; y++) {
     for (let x = 0; x < cols; x++) relaxCell(x, y);
   }
-  // Sweep 2: top-right -> bottom-left
   for (let y = 0; y < rows; y++) {
     for (let x = cols - 1; x >= 0; x--) relaxCell(x, y);
   }
-  // Sweep 3: bottom-right -> top-left
   for (let y = rows - 1; y >= 0; y--) {
     for (let x = cols - 1; x >= 0; x--) relaxCell(x, y);
   }
-  // Sweep 4: bottom-left -> top-right
   for (let y = rows - 1; y >= 0; y--) {
     for (let x = 0; x < cols; x++) relaxCell(x, y);
   }
 
-  // Dual Priority-Flood (max-heap from map perimeter inward):
-  // Eliminates 100% of enclosed interior hole remnants inside every settled band
-  // while preserving the exact outer arrival frontier pixel-for-pixel.
+  // Dual Priority-Flood (max-heap from perimeter inward) eliminates enclosed interior holes
   const totalCells = cols * rows;
   const filled = new Float32Array(totalCells);
   filled.fill(-1);
@@ -529,6 +522,40 @@ export function computeIsochroneField(
 }
 
 /**
+ * Combines two scalar fields for dual-origin meeting/housing analysis:
+ * - 'max': exact joint reachability (both origins reach point within T minutes)
+ * - 'avg': mean commute time from both origins
+ */
+export function combineIsochroneFields(
+  fieldA: IsochroneField,
+  fieldB: IsochroneField,
+  mode: DualCombineMode
+): IsochroneField {
+  const { cols, rows, width, height, stepX, stepY } = fieldA;
+  const total = cols * rows;
+  const combined = new Float32Array(total);
+  const a = fieldA.values;
+  const b = fieldB.values;
+
+  if (mode === 'max') {
+    for (let i = 0; i < total; i++) {
+      combined[i] = a[i] > b[i] ? a[i] : b[i];
+    }
+  } else {
+    for (let i = 0; i < total; i++) {
+      combined[i] = (a[i] + b[i]) * 0.5;
+    }
+  }
+
+  const contours = new Map<number, Float32Array>();
+  for (const level of ISOCHRONE_LEVELS) {
+    contours.set(level, marchingSquares(combined, cols, rows, stepX, stepY, level));
+  }
+
+  return { cols, rows, width, height, stepX, stepY, values: combined, contours };
+}
+
+/**
  * Fast bilinear sample of the travel-time scalar field at any map coordinate (x, y).
  */
 export function sampleIsochroneField(field: IsochroneField, mapX: number, mapY: number): number {
@@ -551,10 +578,11 @@ export function sampleIsochroneField(field: IsochroneField, mapX: number, mapY: 
   return top + (bot - top) * fy;
 }
 
+// Reusable ImageData cache keyed by canvas to eliminate per-frame 235KB Uint8ClampedArray allocations
+const heatmapImageDataCache = new WeakMap<HTMLCanvasElement, ImageData>();
+
 /**
  * Renders the isochrone heatmap into a reusable offscreen HTMLCanvasElement via ImageData.
- * Uses progressive concentric contrast attenuation and smooth sub-band anti-aliasing
- * so every settled layer appears clean, cohesive, and free of interior holes or artifacts.
  */
 export function renderHeatmapToCanvas(
   targetCanvas: HTMLCanvasElement,
@@ -570,15 +598,19 @@ export function renderHeatmapToCanvas(
   const ctx = targetCanvas.getContext('2d');
   if (!ctx) return;
 
-  const img = ctx.createImageData(cols, rows);
+  let img = heatmapImageDataCache.get(targetCanvas);
+  if (!img || img.width !== cols || img.height !== rows) {
+    img = ctx.createImageData(cols, rows);
+    heatmapImageDataCache.set(targetCanvas, img);
+  }
   const data = img.data;
+  data.fill(0);
   const bandFeatherMin = 0.35;
 
   for (let i = 0; i < values.length; i++) {
     const v = values[i];
     if (v > cutoffMinute) continue;
 
-    // Determine concentric ring band
     let band = ISOCHRONE_PALETTE.length - 1;
     for (let b = 0; b < ISOCHRONE_PALETTE.length; b++) {
       if (v <= ISOCHRONE_PALETTE[b].level) {
@@ -590,7 +622,6 @@ export function renderHeatmapToCanvas(
     let [r, g, b] = isDark ? style.darkRgb : style.rgb;
     let baseAlpha = isDark ? style.fillAlphaDark : style.fillAlphaLight;
 
-    // Smooth anti-aliased transition right across band boundary so terrace edges look razor-clean
     const distToEdge = style.level - v;
     if (band < ISOCHRONE_PALETTE.length - 1 && distToEdge < bandFeatherMin) {
       const nextStyle = ISOCHRONE_PALETTE[band + 1];
@@ -603,7 +634,6 @@ export function renderHeatmapToCanvas(
       baseAlpha = baseAlpha + (nextAlpha - baseAlpha) * blend;
     }
 
-    // Tight anti-aliased frontier feather so the heatmap hugs the moving train light-beams with zero lag
     const edgeFade = Math.min(1, Math.max(0, (cutoffMinute - v) / 0.45));
 
     const p = i * 4;
